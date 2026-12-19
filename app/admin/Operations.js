@@ -122,7 +122,7 @@ export default function Operations({ stores, allStores, therapists, schedules, a
     booking.course_name || booking.notes || booking.inquiry_reason || Number(booking.base_price || 0) ||
     Number(booking.nomination_fee || 0) || Number(booking.extension_fee || 0) || Number(booking.discount || 0) ||
     Number(booking.price_adjustment || 0) || Number(booking.option_fee || 0) || Number(booking.payout_adjustment || 0) ||
-    booking.room_number !== '1' || Number(booking.duration_minutes || 0) !== 90 || booking.payment_method !== 'unpaid' ||
+    booking.room_number !== '1' || ![0, 90].includes(Number(booking.duration_minutes || 0)) || booking.payment_method !== 'unpaid' ||
     booking.status !== 'reserved' || booking.is_first_visit === false ||
     customer.id || customer.name || customer.phone || customer.line_name || customer.notes || customer.caution || customer.is_blocked ||
     quickCustomer.name || quickCustomer.phone || quickCustomer.line_name || quickCustomer.notes || quickCustomer.caution
