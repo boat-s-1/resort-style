@@ -242,60 +242,67 @@
 @media (max-width: 900px) {
   .admin-app { display: block; }
   .admin-content { padding: 16px 14px 112px; }
+  /* Compact one-row header: brand switch first, then the main menu. */
   .admin-sidebar {
-    position: fixed;
-    inset: auto 0 0;
-    height: auto;
-    padding: 6px max(8px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
-    border-top: 1px solid var(--admin-border);
-    border-right: 0;
-    box-shadow: 0 -8px 28px rgba(50, 42, 40, .10);
-  }
-  .admin-brand-mark, .admin-sidebar .admin-brand-switch, .admin-current-brand,
-  .admin-secondary-nav, .admin-sidebar-actions { display: none; }
-  .admin-primary-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
-  .admin-primary-nav button {
-    justify-content: center;
-    min-height: 56px;
-    padding: 8px 2px;
-    font-size: 13px;
-    text-align: center;
-  }
-  .admin-app .admin-header {
     position: sticky;
     top: 0;
-    z-index: 20;
-    margin: -16px -14px 16px;
-    padding: 12px 14px;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: auto;
+    padding: calc(6px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+    overflow-x: auto;
+    overflow-y: hidden;
     border-bottom: 1px solid var(--admin-border);
-    background: rgba(255, 255, 255, .96);
+    border-right: 0;
+    background: rgba(255, 255, 255, .97);
+    box-shadow: 0 4px 18px rgba(50, 42, 40, .06);
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
   }
-  .admin-app .admin-header h1 { font-size: 21px; }
-  .admin-header-actions a { display: none; }
-  .admin-mobile-brand-switch { display: block; margin-bottom: 14px; }
-  .admin-mobile-brand-switch p {
-    margin: 8px 2px 0;
-    color: var(--admin-accent);
+  .admin-sidebar::-webkit-scrollbar { display: none; }
+  .admin-brand-mark, .admin-current-brand,
+  .admin-secondary-nav, .admin-sidebar-actions { display: none; }
+  .admin-sidebar .admin-brand-switch {
+    flex: 0 0 176px;
+    padding: 3px;
+  }
+  .admin-sidebar .admin-brand-switch button {
+    min-height: 38px;
+    padding: 4px 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .admin-primary-nav {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+  }
+  .admin-primary-nav button {
+    flex: 0 0 auto;
+    justify-content: center;
+    min-height: 42px;
+    padding: 6px 12px;
+    border-radius: 999px;
     font-size: 13px;
-    font-weight: 850;
+    text-align: center;
+    white-space: nowrap;
   }
+  .admin-app .admin-header, .admin-mobile-brand-switch { display: none; }
+  .admin-content { padding-bottom: 32px; }
   .admin-app .admin-panel { padding: 18px 14px; border-radius: 14px; }
   .admin-app .admin-grid, .admin-app .admin-grid-3, .admin-app .admin-card-list { grid-template-columns: 1fr; }
   .admin-app .admin-form input, .admin-app .admin-form select, .admin-app .admin-form textarea,
   .admin-app .admin-toolbar input, .admin-app .admin-toolbar select { font-size: 16px; }
   .admin-app .admin-form .admin-primary {
     position: sticky;
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    bottom: calc(12px + env(safe-area-inset-bottom));
     z-index: 10;
     box-shadow: 0 8px 24px rgba(50, 42, 40, .18);
   }
-  .admin-app .admin-subtabs {
-    display: flex;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    scrollbar-width: thin;
-  }
-  .admin-app .admin-subtabs button { flex: 0 0 auto; min-width: 104px; }
+  /* The compact header replaces the duplicate operation subtabs on phones. */
+  .admin-app .admin-subtabs { display: none; }
   .admin-today-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-quick-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-more-grid { grid-template-columns: 1fr; }
