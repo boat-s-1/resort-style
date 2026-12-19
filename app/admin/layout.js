@@ -1,4 +1,6 @@
 
+import './admin-ui.css';
+
 export default function AdminLayout({ children }) {
   return (
     <>

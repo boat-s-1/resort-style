@@ -94,8 +94,10 @@ function dailySalesRows(bookings, month) {
   ]);
 }
 
-export default function Operations({ stores, allStores, therapists, schedules, attendance, notify, brand }) {
-  const [view, setView] = useState('dashboard');
+export default function Operations({ stores, allStores, therapists, schedules, attendance = [], notify, brand, view: controlledView, onViewChange, onNavigate, onDirtyChange }) {
+  const [internalView, setInternalView] = useState('dashboard');
+  const view = controlledView || internalView;
+  const setView = next => { setInternalView(next); onViewChange?.(next); };
   const [month, setMonth] = useState(() => japanBusinessDate().slice(0, 7));
   const [customers, setCustomers] = useState([]);
   const [customerHistory, setCustomerHistory] = useState([]);
@@ -115,6 +117,17 @@ export default function Operations({ stores, allStores, therapists, schedules, a
   const [customerPage,setCustomerPage]=useState(1);
   const [bookingCustomerSearch,setBookingCustomerSearch]=useState('');
   const [saving, setSaving] = useState(false);
+  const formDirty = Boolean(
+    booking.id || booking.store_id || booking.therapist_id || booking.customer_id || booking.start_time ||
+    booking.course_name || booking.notes || booking.inquiry_reason || Number(booking.base_price || 0) ||
+    Number(booking.nomination_fee || 0) || Number(booking.extension_fee || 0) || Number(booking.discount || 0) ||
+    Number(booking.price_adjustment || 0) || Number(booking.option_fee || 0) || Number(booking.payout_adjustment || 0) ||
+    booking.room_number !== '1' || Number(booking.duration_minutes || 0) !== 90 || booking.payment_method !== 'unpaid' ||
+    booking.status !== 'reserved' || booking.is_first_visit === false ||
+    customer.id || customer.name || customer.phone || customer.line_name || customer.notes || customer.caution || customer.is_blocked ||
+    quickCustomer.name || quickCustomer.phone || quickCustomer.line_name || quickCustomer.notes || quickCustomer.caution
+  );
+  useEffect(() => { onDirtyChange?.(formDirty); }, [formDirty, onDirtyChange]);
 
   const load = useCallback(async () => {
     const [c, b, expensesResult, inquiryResult, historyResult] = await Promise.all([
@@ -146,6 +159,16 @@ export default function Operations({ stores, allStores, therapists, schedules, a
     today: bookings.filter((b) => bookingBusinessDate(b) === todayBusiness && inBusinessHours(b.start_time) && b.status === 'completed').reduce((s, b) => s + b.total_amount, 0),
     unpaid: monthRows.filter((b) => b.payment_method === 'unpaid' && !['cancelled', 'no_show'].includes(b.status)).length,
     workers: new Set(schedules.filter((s) => s.work_date === todayBusiness).map((s) => s.therapist_id)).size,
+  };
+  const todayBookings = bookings.filter(b => bookingBusinessDate(b) === todayBusiness && !['cancelled', 'no_show'].includes(b.status));
+  const todaySchedules = schedules.filter(row => row.work_date === todayBusiness);
+  const absentToday = todaySchedules.filter(row => attendance.some(item => item.schedule_id === row.id && item.status === 'absent'));
+  const missingAttendance = schedules.filter(row => row.work_date < todayBusiness && !attendance.some(item => item.schedule_id === row.id));
+  const businessMinutes = time => {
+    if (!time) return 9999;
+    const [hours, minutes] = time.slice(0, 5).split(':').map(Number);
+    const total = hours * 60 + minutes;
+    return total < 600 ? total + 840 : total - 600;
   };
   const storeRows = stores.map((s) => {
     const rows = completed.filter((b) => b.store_id === s.id);
@@ -218,6 +241,26 @@ export default function Operations({ stores, allStores, therapists, schedules, a
     const next = rows.find(({ booking, start }) => start > now && bookingBusinessDate(booking) === todayBusiness)?.booking;
     return { store, roomNumber, active, next };
   }));
+
+  const nextMovements = [
+    ...roomRows.flatMap(room => [
+      ...(room.active ? [{ key: `active-${room.active.id}`, time: room.active.start_time?.slice(0, 5), title: room.active.resort_therapists?.name || '接客中', detail: `${roomDisplayName(room.store.id, room.roomNumber, `${room.store.name} ルーム${room.roomNumber}`)}・${room.active.duration_minutes}分`, status: '接客中', destination: 'bookings' }] : []),
+      ...(room.next ? [{ key: `next-${room.next.id}`, time: room.next.start_time?.slice(0, 5), title: room.next.resort_therapists?.name || '次の予約', detail: `${roomDisplayName(room.store.id, room.roomNumber, `${room.store.name} ルーム${room.roomNumber}`)}・${room.next.duration_minutes}分`, status: '次の予約', destination: 'bookings' }] : []),
+    ]),
+    ...todaySchedules.map(row => ({
+      key: `schedule-${row.id}`,
+      time: row.start_time?.slice(0, 5) || '未定',
+      title: row.resort_therapists?.name || therapists.find(t => t.id === row.therapist_id)?.name || '出勤予定',
+      detail: `${row.resort_stores?.name || stores.find(store => store.id === row.store_id)?.name || ''}${row.room_number ? `・${roomDisplayName(row.store_id, row.room_number, `ルーム${row.room_number}`)}` : '・ルーム未指定'}`,
+      status: attendance.some(item => item.schedule_id === row.id && item.status === 'absent') ? '欠勤' : '出勤予定',
+      destination: 'schedules',
+    })),
+  ].sort((a, b) => businessMinutes(a.time) - businessMinutes(b.time)).slice(0, 8);
+  const todayAlerts = [
+    ...(unpaidRows.length ? [{ key: 'unpaid', tone: 'danger', label: `未会計が${unpaidRows.length}件あります`, action: '確認する', run: () => setView('bookings') }] : []),
+    ...(absentToday.length ? [{ key: 'absent', tone: 'danger', label: `本日の欠勤が${absentToday.length}件あります`, action: '出勤を確認', run: () => onNavigate?.('schedules') }] : []),
+    ...(missingAttendance.length ? [{ key: 'missing', tone: '', label: `過去の実績未入力が${missingAttendance.length}件あります`, action: '入力する', run: () => onNavigate?.('schedules') }] : []),
+  ];
 
   async function saveCustomer(e) {
     e.preventDefault();
@@ -326,8 +369,72 @@ export default function Operations({ stores, allStores, therapists, schedules, a
   }
 
   return <section>
-    <nav className="admin-subtabs">{[['dashboard','売上状況'],['bookings','予約・会計'],['customers','顧客管理'],['activity','稼働状況'],['report','集計・月報']].map(([k,l]) => <button key={k} className={view === k ? 'active' : ''} onClick={() => setView(k)}>{l}</button>)}</nav>
-    {view !== 'customers' && view !== 'report' && <div className="admin-toolbar"><label>対象月<input type="month" value={month} onChange={(e) => {if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value))setMonth(e.target.value)}} /></label>{view === 'bookings' && <button onClick={exportCsv}>CSV出力</button>}</div>}
+    <nav className="admin-subtabs">{[['dashboard','今日'],['bookings','予約・会計'],['customers','顧客管理'],['activity','稼働状況'],['report','集計・月報']].map(([k,l]) => <button key={k} className={view === k ? 'active' : ''} onClick={() => setView(k)}>{l}</button>)}</nav>
+    {['bookings','activity'].includes(view) && <div className="admin-toolbar"><label>対象月<input type="month" value={month} onChange={(e) => {if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value))setMonth(e.target.value)}} /></label>{view === 'bookings' && <button onClick={exportCsv}>CSV出力</button>}</div>}
+    {view === 'report' && <MonthlyReport stores={allStores} />}
+    {view === 'dashboard' && <>
+      {todayAlerts.length > 0 && <div className="admin-today-alerts" aria-label="要対応">
+        {todayAlerts.map(alert => <button key={alert.key} type="button" className={`admin-today-alert ${alert.tone}`} onClick={alert.run}>
+          <span>{alert.label}</span><span>{alert.action} ›</span>
+        </button>)}
+      </div>}
+      <div className="admin-metrics admin-today-metrics">
+        <Metric label="本営業日の売上" value={yen(metrics.today)} />
+        <Metric label="本営業日の予約" value={`${todayBookings.length}件`} />
+        <Metric label="本営業日の出勤" value={`${metrics.workers}人`} />
+        <Metric label="未会計" value={`${unpaidRows.length}件`} warn={unpaidRows.length > 0} />
+      </div>
+      <div className="admin-quick-actions" aria-label="クイックアクション">
+        <button type="button" onClick={() => setView('bookings')}>＋ 予約を追加</button>
+        <button type="button" onClick={() => setView('customers')}>顧客検索</button>
+        <button type="button" onClick={() => onNavigate?.('schedules')}>出勤確認</button>
+        <button type="button" onClick={() => onNavigate?.('media')}>投稿・媒体</button>
+      </div>
+      <section className="admin-panel admin-next-panel">
+        <div className="admin-panel-title"><h2>次の動き</h2><span>{todayBusiness} 営業分</span></div>
+        {nextMovements.length ? <div className="admin-next-list">
+          {nextMovements.map(item => <button key={item.key} type="button" className="admin-next-row"
+            onClick={() => item.destination === 'bookings' ? setView('bookings') : onNavigate?.('schedules')}>
+            <time>{item.time}</time>
+            <span><strong>{item.title}</strong><small>{item.detail}</small></span>
+            <span className="admin-next-status">{item.status}</span>
+          </button>)}
+        </div> : <p className="admin-empty">本営業日の予約・出勤予定はありません。</p>}
+      </section>
+      <RoomTimeline stores={stores} bookings={bookings} schedules={schedules} />
+      <details className="admin-booking-accordion admin-monthly-details">
+        <summary>月次の詳細数字<span>{month}・開く／閉じる</span></summary>
+        <div className="admin-monthly-details-body">
+          <div className="admin-toolbar">
+            <label>対象月<input type="month" value={month} onChange={(e) => {if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value))setMonth(e.target.value)}} /></label>
+          </div>
+          <div className="admin-metrics admin-finance-metrics">
+            <Metric label={`${month} 売上`} value={yen(monthSales)} />
+            <Metric label="クレジット売上" value={yen(cardSales)} />
+            <Metric label="PayPay売上" value={yen(paypaySales)} />
+            <Metric label="店舗実質売上" value={yen(monthSales-monthPayout)} />
+            <Metric label="利益" value={expensesReady?yen(monthSales-monthPayout-expenseTotal):'—'} />
+            <Metric label="予約件数" value={`${monthRows.length}件`} />
+            <Metric label="問い合わせ件数" value={`${inquiryCount}件`} />
+            <Metric label="不成約件数" value={`${monthInquiries.length}件`} />
+            <Metric label="経費合計" value={expensesReady?yen(expenseTotal):'—'} />
+          </div>
+          <Table head={['店舗','問い合わせ','不成約','会計件数','売上','クレジット','PayPay','バック','店舗実質売上','利益','経費']} rows={storeRows.map((s) => [s.name,`${s.inquiries}件`,`${s.lost}件`,`${s.count}件`,yen(s.sales),yen(s.card),yen(s.paypay),yen(s.payout),yen(s.sales-s.payout),expensesReady?yen(s.sales-s.payout-s.cost):'—',expensesReady?yen(s.cost):'—'])} />
+          <p>問い合わせ件数＝登録された予約件数＋不成約件数。同じ問い合わせを重複登録しないでください。</p>
+          <p>利益＝対象月の店舗実質売上−対象月の経費</p>
+          <section className="admin-panel">
+            <h2>営業日別の売上</h2>
+            <p>日別・月別の売上は、予約開始時刻が各日10:00〜翌朝5:00の会計済み予約を集計します（日本時間）。</p>
+            <Table head={['営業日', '会計件数', '売上', 'バック', '店舗実質売上']} rows={dailySalesRows(bookings, month)} />
+          </section>
+          <details className="admin-booking-accordion">
+            <summary>経費の入力・明細<span>対象月の経費合計：{expensesReady?yen(expenseTotal):'—'}</span></summary>
+            <ExpensesPanel key={`${brand}-${month}`} stores={stores} month={month} rows={monthExpenses} ready={expensesReady} onSaved={load}/>
+          </details>
+        </div>
+      </details>
+    </>}
+    {['bookings','activity'].includes(view) && <div className="admin-toolbar"><label>対象月<input type="month" value={month} onChange={(e) => {if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value))setMonth(e.target.value)}} /></label>{view === 'bookings' && <button onClick={exportCsv}>CSV出力</button>}</div>}
     {view === 'report' && <MonthlyReport stores={allStores} />}
     {view === 'dashboard' && <><RoomTimeline stores={stores} bookings={bookings} schedules={schedules} /><div className="admin-metrics admin-finance-metrics"><Metric label="本営業日の売上" value={yen(metrics.today)} /><Metric label={`${month} 売上`} value={yen(monthSales)} /><Metric label="クレジット売上" value={yen(cardSales)} /><Metric label="PayPay売上" value={yen(paypaySales)} /><Metric label="店舗実質売上" value={yen(monthSales-monthPayout)} /><Metric label="利益" value={expensesReady?yen(monthSales-monthPayout-expenseTotal):'—'} /><Metric label="予約件数" value={`${monthRows.length}件`} /><Metric label="問い合わせ件数" value={`${inquiryCount}件`} /><Metric label="不成約件数" value={`${monthInquiries.length}件`} /><Metric label="本営業日の出勤" value={`${metrics.workers}人`} /><Metric label="未会計" value={`${metrics.unpaid}件`} warn={metrics.unpaid > 0} /><Metric label="経費合計" value={expensesReady?yen(expenseTotal):'—'}/></div><Table head={['店舗','問い合わせ','不成約','会計件数','売上','クレジット','PayPay','バック','店舗実質売上','利益','経費']} rows={storeRows.map((s) => [s.name,`${s.inquiries}件`,`${s.lost}件`,`${s.count}件`,yen(s.sales),yen(s.card),yen(s.paypay),yen(s.payout),yen(s.sales-s.payout),expensesReady?yen(s.sales-s.payout-s.cost):'—',expensesReady?yen(s.cost):'—'])} /><p>問い合わせ件数＝登録された予約件数＋不成約件数。同じ問い合わせを重複登録しないでください。</p><p>利益＝対象月の店舗実質売上−対象月の経費</p><details className="admin-booking-accordion"><summary>経費の入力・明細<span>対象月の経費合計：{expensesReady?yen(expenseTotal):'—'}</span></summary><ExpensesPanel key={`${brand}-${month}`} stores={stores} month={month} rows={monthExpenses} ready={expensesReady} onSaved={load}/></details></>}
     {view === 'dashboard' && <section className="admin-panel">
@@ -369,9 +476,9 @@ export default function Operations({ stores, allStores, therapists, schedules, a
     </>}
     {!inquiryMode&&<>{brand==='marron'&&<p className="marron-duration">施術時間：<strong>{marronCalculation?`${marronCalculation.duration_minutes}分`:'コースを選択してください'}</strong>（コース＋延長）</p>}
     <label>メモ<textarea rows="3" value={booking.notes} onChange={(e)=>setBooking({...booking,notes:e.target.value})}/></label>{brand==='marron'?<><div className="marron-totals" aria-live="polite"><Metric label="支払い額" value={marronCalculation?yen(marronCalculation.total_amount):'—'}/><Metric label="キャストバック" value={marronCalculation?yen(marronCalculation.therapist_payout):'—'}/><Metric label="店落ち" value={marronCalculation?yen(marronCalculation.store_amount):'—'}/></div>{pricingError&&<p role="alert">{pricingError}</p>}</>:<><div className="marron-totals" aria-live="polite"><Metric label="売上" value={yen(total)}/><Metric label="女子給料" value={yen(resortPayout)}/><Metric label="店落ち" value={yen(total-resortPayout)}/></div><p>オプション料金は売上に加算します。女子給料にはキャストバック調整を加え、店落ちは売上から調整後の女子給料を引いた金額です。</p>{booking.course_name&&!resortAutoPayout&&<p>保存済みの料金です。指定のコース・延長・指名料を選び直すと女子給料を自動計算します。</p>}</>}<button className="admin-primary" disabled={saving}>保存</button></>}</form>
-    <section className="admin-panel"><h2>未会計（全期間・${unpaidRows.length}件）</h2><p>対象月に関係なく未会計の予約を表示します。会計後は支払方法を変更してください。</p><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>日時</th><th>店舗・女の子</th><th>顧客</th><th>金額</th><th>状態</th><th>操作</th></tr></thead><tbody>{unpaidRows.map(b=><tr key={b.id}><td>{b.booking_date}<small>{b.start_time?.slice(0,5)}</small></td><td>{b.resort_stores?.name}<small>{b.resort_therapists?.name}</small></td><td>{b.resort_customers?.name}<small>{b.resort_customers?.phone}</small></td><td>{yen(b.total_amount)}</td><td><span className="admin-badge reserved">未会計</span><small>{labels[b.status]}</small></td><td><button type="button" onClick={()=>{setInquiryMode(false);setInquiryId('');setBooking({...newBooking(),...b,...(brand==='marron'?{}:{therapist_payout:Number(b.therapist_payout||0)-Number(b.payout_adjustment||0)}),store_id:String(b.store_id),room_number:String(b.room_number),start_time:b.start_time?.slice(0,5)||''});setMonth(bookingBusinessDate(b).slice(0,7));scrollTo({top:0,behavior:'smooth'});}}>編集</button></td></tr>)}</tbody></table>{!unpaidRows.length&&<p className="admin-empty">未会計の予約はありません。</p>}</div></section>
-    <details className="admin-booking-accordion"><summary>予約・会計一覧（{monthRows.length}件）<span>開く／閉じる</span></summary><div className="admin-table-wrap admin-table-section"><table className="admin-table"><thead><tr>{['日時','店舗・ルーム・女の子','顧客','コース','売上','状態','操作'].map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{monthRows.map((b)=><tr key={b.id}><td>{b.booking_date}<small>{b.start_time?.slice(0,5)}</small></td><td>{roomDisplayName(b.store_id, b.room_number, `${b.resort_stores?.name} ルーム${b.room_number}`)}<small>{b.resort_therapists?.name}</small></td><td>{b.resort_customers?.name}<small>{b.resort_customers?.phone}</small></td><td>{b.course_name}<small>{b.duration_minutes}分</small></td><td>{yen(b.total_amount)}<small>実質 {yen(b.total_amount-b.therapist_payout)}</small></td><td><span className={`admin-badge ${b.status}`}>{b.payment_method==='unpaid'?'未会計':labels[b.status]}</span></td><td><div className="admin-row-actions"><button onClick={()=>{setInquiryMode(false);setInquiryId('');setBooking({...newBooking(),...b,...(brand==='marron'?{}:{therapist_payout:Number(b.therapist_payout||0)-Number(b.payout_adjustment||0)}),store_id:String(b.store_id),room_number:String(b.room_number),start_time:b.start_time?.slice(0,5)||''});scrollTo({top:0,behavior:'smooth'});}}>編集</button><button className="danger" onClick={()=>removeBooking(b.id)}>削除</button></div></td></tr>)}</tbody></table>{!monthRows.length&&<p className="admin-empty">対象月の予約はありません。</p>}</div></details><details className="admin-booking-accordion"><summary>不成約の問い合わせ（{monthInquiries.length}件）<span>開く／閉じる</span></summary><div className="admin-table-wrap admin-table-section"><table className="admin-table"><thead><tr>{['日付','店舗','顧客','女の子','理由・メモ','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{monthInquiries.map(i=><tr key={i.id}><td>{i.inquiry_date}</td><td>{i.resort_stores?.name}</td><td>{i.resort_customers?.name||'未登録'}<small>{i.resort_customers?.phone||''}</small></td><td>{i.resort_therapists?.name||'未定'}</td><td>{i.reason}<small>{i.notes}</small></td><td><div className="admin-row-actions"><button onClick={()=>{setInquiryMode(true);setInquiryId(i.id);setBooking({...newBooking(),store_id:String(i.store_id),customer_id:i.customer_id||'',therapist_id:i.therapist_id||'',booking_date:i.inquiry_date,inquiry_reason:i.reason,notes:i.notes});scrollTo({top:0,behavior:'smooth'});}}>編集</button><button className="danger" onClick={()=>removeInquiry(i.id)}>削除</button></div></td></tr>)}</tbody></table>{!monthInquiries.length&&<p className="admin-empty">対象月の不成約はありません。</p>}</div></details></>}
-    {view === 'customers' && <><form className="admin-panel admin-form" onSubmit={saveCustomer}><div className="admin-panel-title"><h2>{customer.id?'顧客情報を編集':'顧客を新規登録'}</h2>{customer.id&&<button type="button" onClick={()=>setCustomer(newCustomer())}>新規登録に戻る</button>}</div><div className="admin-grid"><Input label="名前" value={customer.name} set={(v)=>setCustomer({...customer,name:v})}/><Input label="電話番号" type="tel" value={customer.phone} set={(v)=>setCustomer({...customer,phone:v})}/><Input label="LINE名（任意）" required={false} value={customer.line_name||''} set={(v)=>setCustomer({...customer,line_name:v})}/><label className="admin-switch"><input type="checkbox" checked={customer.is_blocked} onChange={(e)=>setCustomer({...customer,is_blocked:e.target.checked})}/>要注意・受付不可</label></div><CustomerBrands value={customer} set={setCustomer}/><label>接客メモ<textarea rows="3" value={customer.notes} onChange={(e)=>setCustomer({...customer,notes:e.target.value})}/></label><label>注意事項<textarea rows="3" value={customer.caution} onChange={(e)=>setCustomer({...customer,caution:e.target.value})}/></label><button className="admin-primary" disabled={saving}>顧客情報を保存</button></form><div className="admin-toolbar"><label>顧客検索<input type="search" placeholder="名前・電話番号・LINE名で検索" value={search} onChange={(e)=>{setSearch(e.target.value);setCustomerPage(1);}}/></label><label>利用履歴<select value={customerFilter} onChange={e=>{setCustomerFilter(e.target.value);setCustomerPage(1);}}><option value="all">すべて</option><option value="both">両店舗利用</option><option value="marron">MarroNのみ</option><option value="resort">Resort-styleのみ</option><option value="none">来店履歴なし</option></select></label><span role="status">{customerRows.length}件中 {customerRows.length?(currentCustomerPage-1)*20+1:0}〜{Math.min(currentCustomerPage*20,customerRows.length)}件を表示（直近の来店順）</span></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr>{['顧客','電話番号','利用店舗・来店','最終来店','累計利用額','操作'].map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{visibleCustomers.map((c)=><tr key={c.id} className={c.is_blocked?'blocked':''}><td><strong>{c.name}</strong>{c.is_blocked&&<span className="admin-badge danger">要注意</span>}<small>{c.line_name? `LINE: ${c.line_name}`:''}</small></td><td>{c.phone}</td><td>MarroN {c.marronVisits}回<small>Resort-style {c.resortVisits}回</small></td><td>{c.last}</td><td>{yen(c.total)}<small>MarroN {yen(c.marronTotal)}／Resort-style {yen(c.resortTotal)}</small></td><td><button onClick={()=>{setCustomer({...blankCustomer,...c});scrollTo({top:0,behavior:'smooth'});}}>編集</button></td></tr>)}</tbody></table></div>{!customerRows.length&&<p className="admin-empty">該当する顧客はいません。</p>}<div className="admin-row-actions" aria-label="顧客一覧のページ切り替え"><button type="button" disabled={currentCustomerPage===1} onClick={()=>setCustomerPage(currentCustomerPage-1)}>前へ</button><span>{currentCustomerPage} / {customerPageCount} ページ</span><button type="button" disabled={currentCustomerPage===customerPageCount} onClick={()=>setCustomerPage(currentCustomerPage+1)}>次へ</button></div></>}
+    <section className="admin-panel"><h2>未会計（全期間・${unpaidRows.length}件）</h2><p>対象月に関係なく未会計の予約を表示します。会計後は支払方法を変更してください。</p><div className="admin-table-wrap"><table className="admin-table admin-card-table"><thead><tr><th>日時</th><th>店舗・女の子</th><th>顧客</th><th>金額</th><th>状態</th><th>操作</th></tr></thead><tbody>{unpaidRows.map(b=><tr key={b.id}><td data-label="日時">{b.booking_date}<small>{b.start_time?.slice(0,5)}</small></td><td data-label="店舗・女の子">{b.resort_stores?.name}<small>{b.resort_therapists?.name}</small></td><td data-label="顧客">{b.resort_customers?.name}<small>{b.resort_customers?.phone}</small></td><td data-label="金額">{yen(b.total_amount)}</td><td data-label="状態"><span className="admin-badge reserved">未会計</span><small>{labels[b.status]}</small></td><td data-label="操作"><button type="button" onClick={()=>{setInquiryMode(false);setInquiryId('');setBooking({...newBooking(),...b,...(brand==='marron'?{}:{therapist_payout:Number(b.therapist_payout||0)-Number(b.payout_adjustment||0)}),store_id:String(b.store_id),room_number:String(b.room_number),start_time:b.start_time?.slice(0,5)||''});setMonth(bookingBusinessDate(b).slice(0,7));scrollTo({top:0,behavior:'smooth'});}}>編集</button></td></tr>)}</tbody></table>{!unpaidRows.length&&<p className="admin-empty">未会計の予約はありません。</p>}</div></section>
+    <details className="admin-booking-accordion"><summary>予約・会計一覧（{monthRows.length}件）<span>開く／閉じる</span></summary><div className="admin-table-wrap admin-table-section"><table className="admin-table admin-card-table"><thead><tr>{['日時','店舗・ルーム・女の子','顧客','コース','売上','状態','操作'].map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{monthRows.map((b)=><tr key={b.id}><td data-label="日時">{b.booking_date}<small>{b.start_time?.slice(0,5)}</small></td><td data-label="店舗・ルーム・女の子">{roomDisplayName(b.store_id, b.room_number, `${b.resort_stores?.name} ルーム${b.room_number}`)}<small>{b.resort_therapists?.name}</small></td><td data-label="顧客">{b.resort_customers?.name}<small>{b.resort_customers?.phone}</small></td><td data-label="コース">{b.course_name}<small>{b.duration_minutes}分</small></td><td data-label="売上">{yen(b.total_amount)}<small>実質 {yen(b.total_amount-b.therapist_payout)}</small></td><td data-label="状態"><span className={`admin-badge ${b.status}`}>{b.payment_method==='unpaid'?'未会計':labels[b.status]}</span></td><td data-label="操作"><div className="admin-row-actions"><button onClick={()=>{setInquiryMode(false);setInquiryId('');setBooking({...newBooking(),...b,...(brand==='marron'?{}:{therapist_payout:Number(b.therapist_payout||0)-Number(b.payout_adjustment||0)}),store_id:String(b.store_id),room_number:String(b.room_number),start_time:b.start_time?.slice(0,5)||''});scrollTo({top:0,behavior:'smooth'});}}>編集</button><button className="danger" onClick={()=>removeBooking(b.id)}>削除</button></div></td></tr>)}</tbody></table>{!monthRows.length&&<p className="admin-empty">対象月の予約はありません。</p>}</div></details><details className="admin-booking-accordion"><summary>不成約の問い合わせ（{monthInquiries.length}件）<span>開く／閉じる</span></summary><div className="admin-table-wrap admin-table-section"><table className="admin-table admin-card-table"><thead><tr>{['日付','店舗','顧客','女の子','理由・メモ','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{monthInquiries.map(i=><tr key={i.id}><td data-label="日付">{i.inquiry_date}</td><td data-label="店舗">{i.resort_stores?.name}</td><td data-label="顧客">{i.resort_customers?.name||'未登録'}<small>{i.resort_customers?.phone||''}</small></td><td data-label="女の子">{i.resort_therapists?.name||'未定'}</td><td data-label="理由・メモ">{i.reason}<small>{i.notes}</small></td><td data-label="操作"><div className="admin-row-actions"><button onClick={()=>{setInquiryMode(true);setInquiryId(i.id);setBooking({...newBooking(),store_id:String(i.store_id),customer_id:i.customer_id||'',therapist_id:i.therapist_id||'',booking_date:i.inquiry_date,inquiry_reason:i.reason,notes:i.notes});scrollTo({top:0,behavior:'smooth'});}}>編集</button><button className="danger" onClick={()=>removeInquiry(i.id)}>削除</button></div></td></tr>)}</tbody></table>{!monthInquiries.length&&<p className="admin-empty">対象月の不成約はありません。</p>}</div></details></>}
+    {view === 'customers' && <><form className="admin-panel admin-form" onSubmit={saveCustomer}><div className="admin-panel-title"><h2>{customer.id?'顧客情報を編集':'顧客を新規登録'}</h2>{customer.id&&<button type="button" onClick={()=>setCustomer(newCustomer())}>新規登録に戻る</button>}</div><div className="admin-grid"><Input label="名前" value={customer.name} set={(v)=>setCustomer({...customer,name:v})}/><Input label="電話番号" type="tel" value={customer.phone} set={(v)=>setCustomer({...customer,phone:v})}/><Input label="LINE名（任意）" required={false} value={customer.line_name||''} set={(v)=>setCustomer({...customer,line_name:v})}/><label className="admin-switch"><input type="checkbox" checked={customer.is_blocked} onChange={(e)=>setCustomer({...customer,is_blocked:e.target.checked})}/>要注意・受付不可</label></div><CustomerBrands value={customer} set={setCustomer}/><label>接客メモ<textarea rows="3" value={customer.notes} onChange={(e)=>setCustomer({...customer,notes:e.target.value})}/></label><label>注意事項<textarea rows="3" value={customer.caution} onChange={(e)=>setCustomer({...customer,caution:e.target.value})}/></label><button className="admin-primary" disabled={saving}>顧客情報を保存</button></form><div className="admin-toolbar"><label>顧客検索<input type="search" placeholder="名前・電話番号・LINE名で検索" value={search} onChange={(e)=>{setSearch(e.target.value);setCustomerPage(1);}}/></label><label>利用履歴<select value={customerFilter} onChange={e=>{setCustomerFilter(e.target.value);setCustomerPage(1);}}><option value="all">すべて</option><option value="both">両店舗利用</option><option value="marron">MarroNのみ</option><option value="resort">Resort-styleのみ</option><option value="none">来店履歴なし</option></select></label><span role="status">{customerRows.length}件中 {customerRows.length?(currentCustomerPage-1)*20+1:0}〜{Math.min(currentCustomerPage*20,customerRows.length)}件を表示（直近の来店順）</span></div><div className="admin-table-wrap"><table className="admin-table admin-card-table"><thead><tr>{['顧客','電話番号','利用店舗・来店','最終来店','累計利用額','操作'].map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{visibleCustomers.map((c)=><tr key={c.id} className={c.is_blocked?'blocked':''}><td data-label="顧客"><strong>{c.name}</strong>{c.is_blocked&&<span className="admin-badge danger">要注意</span>}<small>{c.line_name? `LINE: ${c.line_name}`:''}</small></td><td data-label="電話番号">{c.phone}</td><td data-label="利用店舗・来店">MarroN {c.marronVisits}回<small>Resort-style {c.resortVisits}回</small></td><td data-label="最終来店">{c.last}</td><td data-label="累計利用額">{yen(c.total)}<small>MarroN {yen(c.marronTotal)}／Resort-style {yen(c.resortTotal)}</small></td><td data-label="操作"><button onClick={()=>{setCustomer({...blankCustomer,...c});scrollTo({top:0,behavior:'smooth'});}}>編集</button></td></tr>)}</tbody></table></div>{!customerRows.length&&<p className="admin-empty">該当する顧客はいません。</p>}<div className="admin-row-actions" aria-label="顧客一覧のページ切り替え"><button type="button" disabled={currentCustomerPage===1} onClick={()=>setCustomerPage(currentCustomerPage-1)}>前へ</button><span>{currentCustomerPage} / {customerPageCount} ページ</span><button type="button" disabled={currentCustomerPage===customerPageCount} onClick={()=>setCustomerPage(currentCustomerPage+1)}>次へ</button></div></>}
     {view === 'activity' && <><h2 className="admin-section-heading">本営業日のルーム稼働状況</h2><div className="admin-room-grid">{roomRows.map((room) => <article className={`admin-room-card ${room.active ? 'in-use' : ''}`} key={`${room.store.id}-${room.roomNumber}`}><div className="admin-room-card-head"><h3>{roomDisplayName(room.store.id, room.roomNumber, `${room.store.name.replace('店','')}ルーム${room.roomNumber}`)}</h3><span>{room.active ? '利用中' : '空き'}</span></div>{room.active ? <><strong>{room.active.resort_therapists?.name}</strong><p>{room.active.start_time?.slice(0,5)}〜（{room.active.duration_minutes}分）</p><small>お客様：{room.active.resort_customers?.name}</small></> : <p className="admin-room-empty">現在は空いています</p>}{room.next && room.next.id !== room.active?.id && <p className="admin-room-next">次回 {room.next.start_time?.slice(0,5)}〜　{room.next.resort_therapists?.name}</p>}</article>)}</div><h2 className="admin-section-heading">女の子別 月間稼働</h2><p>稼働率＝完了した施術時間 ÷ 実働時間。未入力の出勤は予定時間で暫定計算し、当日欠勤は0分です。100%を超える場合は予約と出勤実績を確認してください。</p><Table head={['女の子','接客','施術時間','実働時間','稼働率','売上','バック','指名','リピート']} rows={activity.map((t)=>[t.name,`${t.count}件`,`${t.minutes}分`,<>{t.workMinutes}分{t.pending>0&&<small>予定ベース {t.pending}件含む</small>}</>,t.utilization===null?'—':`${t.utilization}%${t.pending?'（暫定）':''}`,yen(t.sales),yen(t.payout),`${t.nomination}件`,`${t.repeat}件`])} /></>}
   </section>;
 }
@@ -379,7 +486,7 @@ export default function Operations({ stores, allStores, therapists, schedules, a
 function Metric({ label, value, warn }) { return <article className={warn?'warning':''}><span>{label}</span><strong>{value}</strong></article>; }
 function Input({ label, value, set, type='text', required=true }) { return <label>{label}<input required={required} type={type} min={type==='number'?'0':undefined} value={value} onChange={(e)=>set(e.target.value)}/></label>; }
 function Select({ label, value, set, options }) { return <label>{label}<select required value={value} onChange={(e)=>set(e.target.value)}><option value="">選択してください</option>{options.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>; }
-function Table({ head, rows }) { return <div className="admin-table-wrap"><table className="admin-table"><thead><tr>{head.map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div>; }
+function Table({ head, rows }) { return <div className="admin-table-wrap"><table className="admin-table admin-card-table"><thead><tr>{head.map((h)=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} data-label={head[j]}>{v}</td>)}</tr>)}</tbody></table></div>; }
 
 
 function CustomerBrands({ value, set }) { return <fieldset><legend>利用店舗の登録（予約時にも自動で記録）</legend>{[['uses_marron','MarroN利用'],['uses_resort_style','Resort-style利用']].map(([key,label]) => <label key={key} className="admin-switch"><input type="checkbox" checked={Boolean(value[key])} onChange={e => set({...value,[key]:e.target.checked})}/>{label}</label>)}</fieldset>; }
