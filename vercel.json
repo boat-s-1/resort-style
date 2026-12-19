@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "feature/semi-auto-posting-queue-20261220": false
+    }
+  }
+}
