@@ -109,7 +109,7 @@ function BrandSwitch({ brand, saving, onChange }) {
 
 function AdminNavigation({ brand, destination, saving, onBrandChange, onNavigate, onLogout }) {
   const main = [
-    ['today', '今日'], ['bookings', '予約'], ['schedules', '出勤'],
+    ['today', '今日'], ['bookings', '予約・会計'], ['schedules', '出勤'],
     ['media', '投稿・媒体'], ['more', 'その他'],
   ];
   const secondary = [
@@ -147,7 +147,7 @@ function AdminNavigation({ brand, destination, saving, onBrandChange, onNavigate
   </aside>;
 }
 
-function MoreMenu({ brand, onNavigate }) {
+function MoreMenu({ brand, onNavigate, onLogout }) {
   const items = [
     ['customers', '顧客管理', '顧客検索・登録・来店履歴'],
     ['activity', '稼働状況', 'ルームと女の子別の稼働'],
@@ -167,6 +167,9 @@ function MoreMenu({ brand, onNavigate }) {
       <a href={`/admin/mypage-accounts?brand=${brand}`}>
         <strong>女の子マイページ管理</strong><span>ログインIDとパスワードの発行</span>
       </a>
+      <button type="button" onClick={onLogout}>
+        <strong>ログアウト</strong><span>管理画面からログアウト</span>
+      </button>
     </div>
   </section>;
 }
@@ -243,7 +246,7 @@ export default function AdminPage(){
  <header className="admin-header"><div><p className="admin-kicker">{brandLabels[brand]} 管理中</p><h1>{destinationTitles[destination]||'店舗運営'}</h1></div><div className="admin-header-actions"><a href="/" target="_blank" rel="noreferrer">サイトを確認</a><button type="button" onClick={logout}>ログアウト</button></div></header>
  <div className="admin-mobile-brand-switch"><BrandSwitch brand={brand} saving={saving} onChange={switchBrand} /><p>管理中：{brandLabels[brand]}</p></div>
  {message&&<p className="admin-message" role="status">{message}</p>}
- {tab==='more'&&<MoreMenu brand={brand} onNavigate={navigate} />}
+ {tab==='more'&&<MoreMenu brand={brand} onNavigate={navigate} onLogout={logout} />}
  {tab==='media'&&<MediaAccounts key={brand} brand={brand}/>} 
  {tab==='manual'&&<Manual/>}
  {tab==='interviews'&&<Interviews/>}
