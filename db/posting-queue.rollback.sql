@@ -14,6 +14,7 @@ end $$;
 drop function if exists public.resort_posting_queue_action(text,jsonb);
 drop function if exists posting_queue_internal.run_scheduled_sync();
 drop function if exists posting_queue_internal.sync(timestamptz,boolean);
+drop function if exists posting_queue_internal.render(date,text,text,text,jsonb,public.posting_price_settings,text);
 drop function if exists posting_queue_internal.render(date,text,text,text,jsonb,public.posting_price_settings);
 drop function if exists posting_queue_internal.snapshot(date,text);
 drop function if exists posting_queue_internal.hash(jsonb);

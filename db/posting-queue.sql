@@ -88,10 +88,9 @@ $$;
 create or replace function posting_queue_internal.suggest_theme(p_day date)
 returns text language sql immutable set search_path='' as $$
  select case
-   when extract(month from p_day)=12 and extract(day from p_day)>=26 then 'year_end'
+   when extract(month from p_day)=12 and extract(day from p_day)>=20 then 'year_end'
    when extract(month from p_day)=1 and extract(day from p_day)<=7 then 'new_year'
    when extract(isodow from p_day) in (6,7) then 'weekend'
-   when extract(day from p_day)=1 then 'season'
    else 'weekday' end
 $$;
 create or replace function posting_queue_internal.shift_time(p_start time,p_end time)
@@ -126,38 +125,89 @@ returns jsonb language sql stable set search_path='' as $$
    and (x.en>=time '10:00' or x.en<=time '05:00')
 $$;
 -- Template boundary: date/theme/pattern + sanitized snapshot + one price record.
+-- Approved initial copy set (2026-12-20). Rotation is deterministic by
+-- business date with a brand/channel offset, so the same store/media does not
+-- repeat a phrase on consecutive days and the four drafts are not identical.
 -- May later be replaced by an editable template table without changing the RPC.
+drop function if exists posting_queue_internal.render(date,text,text,text,jsonb,public.posting_price_settings);
 create or replace function posting_queue_internal.render(
- p_day date,p_brand text,p_pattern text,p_theme text,p_snapshot jsonb,p_price public.posting_price_settings
+ p_day date,p_brand text,p_pattern text,p_theme text,p_snapshot jsonb,p_price public.posting_price_settings,
+ p_channel text default 'ranking'
 ) returns jsonb language plpgsql stable set search_path='' as $$
 declare
  brand_name text := case p_brand when 'marron' then 'Esthe de MarroN' else 'Resort-style' end;
- variant int := ((p_day-date '2000-01-01')%3+3)%3+1;
+ rotation_offset int := (case p_brand when 'marron' then 0 else 2 end) +
+   (case p_channel when 'estama' then 1 else 0 end);
+ date_label text := to_char(p_day,'FMMM月FMDD日');
+ weekday_label text := (array['月曜日','火曜日','水曜日','木曜日','金曜日','土曜日','日曜日'])[extract(isodow from p_day)::int];
+ titles text[];
  phrases text[];
+ lead_text text;
  roster text;
  title_text text;
  body_text text;
  price_value integer;
  price_label text;
+ price_text text;
  applied jsonb;
  warning_text text;
 begin
  phrases := case p_theme
-   when 'weekday' then array['お仕事の合間に、ほっとひと息。','日常の疲れを癒す時間を。','今日もゆったりとしたひとときを。']
-   when 'weekend' then array['週末のリフレッシュに。','休日にゆっくり癒しの時間を。','週末は自分へのご褒美に。']
-   when 'year_end' then array['一年の疲れを癒しませんか。','年末のひと休みに。','今年の締めくくりに癒しの時間を。']
-   when 'new_year' then array['新しい年に、癒しのひとときを。','年始のリフレッシュに。','新年もゆったりお過ごしください。']
-   when 'rain' then array['雨の日はゆったりと。','雨の日の気分転換に。','お足元に気をつけてお越しください。']
-   else array['季節の変わり目にひと休み。','季節を感じながらリフレッシュ。','心と体をいたわるひとときを。'] end;
+   when 'weekday' then array[
+     'お仕事の合間や帰り道に、ほっと一息つきませんか。本日も{store}でお待ちしております。',
+     '忙しい平日こそ、短い時間のリフレッシュを。本日の出勤情報をお知らせします。',
+     '今日も一日お疲れさまです。{store}でゆっくり羽を伸ばしていってください。',
+     '平日のご褒美に。落ち着いた空間で、心も体もほぐれるひとときをどうぞ。',
+     '週の途中、疲れがたまってくる頃ですね。本日も{store}は元気に営業しております。']
+   when 'weekend' then array[
+     '{weekday}のご褒美に。ゆっくりリフレッシュして、また新しい一週間を迎えませんか。',
+     '週末は自分へのご褒美時間を。{store}でお待ちしております。',
+     'お休みの日は、時間を気にせずゆったりと。本日の出勤情報をお知らせします。',
+     '{weekday}の予定に、癒しのひとときをプラスしませんか。',
+     '週末の夜は{store}で。落ち着いた空間でおくつろぎください。']
+   when 'year_end' then array[
+     '年末の慌ただしさの合間に、ゆっくりリフレッシュしませんか。本日も{store}でお待ちしております。',
+     '今年の疲れは今年のうちに。年末のご褒美に、{store}へどうぞ。',
+     '仕事納め前のラストスパート、無理は禁物です。短い時間でもほっと一息ついていってください。',
+     '忘年会シーズンの合間に、心も体も整えるひとときを。',
+     '年の瀬も{store}は元気に営業中です。本日の出勤情報をお知らせします。']
+   when 'new_year' then array[
+     '新しい一年の始まりに、心も体もすっきり整えませんか。{store}でお待ちしております。',
+     '年始のご挨拶とともに、本日の出勤情報をお知らせします。今年もよろしくお願いいたします。',
+     'お正月疲れのリセットに。ゆったりとした時間をお過ごしください。',
+     '新年のスタートを、リフレッシュした体で迎えましょう。',
+     '年始も{store}は元気に営業しております。お気軽にお問い合わせください。']
+   when 'rain' then array[
+     '雨の日は、店内でゆっくり過ごすのがおすすめです。本日も{store}でお待ちしております。',
+     '足元の悪い中ですが、ほっと一息つきにいらしてください。',
+     '雨音を聞きながら、落ち着いた時間をお過ごしください。',
+     '天気が悪い日こそ、自分へのご褒美時間をどうぞ。',
+     '雨の日も{store}は元気に営業中です。お気軽にお問い合わせください。']
+   else case
+     when extract(month from p_day) in (3,4,5) then array[
+       '暖かくなってきましたね。春の訪れとともに、体もほぐしていきませんか。',
+       '新生活で疲れがたまる季節です。{store}でほっと一息どうぞ。',
+       '春風が心地よい季節になりました。本日も{store}でお待ちしております。']
+     when extract(month from p_day) in (6,7,8) then array[
+       '暑い日が続きますね。涼しい店内で、ゆっくりリフレッシュしていってください。',
+       '夏の疲れはこまめにリセットを。本日の出勤情報をお知らせします。',
+       '暑さでたまった疲れを、{store}でほぐしませんか。']
+     when extract(month from p_day) in (9,10,11) then array[
+       '過ごしやすい季節になりました。秋の夜長に、ゆったりとしたひとときをどうぞ。',
+       '食欲の秋、リフレッシュの秋。{store}でお待ちしております。',
+       '肌寒くなってきましたね。温かい空間でおくつろぎください。']
+     else array[
+       '寒い日が続きますね。温かい店内で、心も体もほぐれていってください。',
+       '冬の疲れは{store}でリセットを。本日の出勤情報をお知らせします。',
+       '冷えた体をゆっくり温めて、リフレッシュしませんか。']
+   end end;
  select string_agg(
-   replace(replace(x.value->>'name',chr(10),' '),chr(13),' ') || '　' ||
+   '・' || replace(replace(x.value->>'name',chr(10),' '),chr(13),' ') || ' ' ||
      posting_queue_internal.shift_time((x.value->>'start_time')::time,(x.value->>'end_time')::time),
    chr(10) order by x.ordinality)
  into roster from jsonb_array_elements(p_snapshot) with ordinality x(value,ordinality);
  roster := coalesce(roster,'出勤予定は店舗へお問い合わせください。');
- title_text := to_char(p_day,'FMMM月FMDD日') || ' ' || brand_name || ' 出勤情報';
- body_text := phrases[variant] || chr(10) || chr(10) ||
-   '【' || to_char(p_day,'FMMM月FMDD日') || 'の出勤予定】' || chr(10) || roster;
+
  if p_pattern in ('price','discount') then
    price_value := case p_pattern when 'price' then p_price.lowest_price else p_price.newcomer_price end;
    price_label := case p_pattern when 'price' then p_price.lowest_price_label else p_price.newcomer_label end;
@@ -169,18 +219,46 @@ begin
      warning_text := '価格の有効期限切れ：要確認';
    end if;
    applied := jsonb_build_object('price',price_value,'label',price_label,'valid_from',p_price.valid_from,'valid_until',p_price.valid_until);
-   if warning_text is null then
-     title_text := title_text || '｜' || case p_pattern when 'price' then '最安値' else '新規様価格' end;
-     body_text := body_text || chr(10) || chr(10) || price_label || ' ' || to_char(price_value,'FM9,999,990') || '円';
-   else
-     title_text := title_text || '｜価格要確認';
-     body_text := body_text || chr(10) || chr(10) || warning_text;
-   end if;
-   body_text := body_text || chr(10) || 'ルーム料金・指名料は別料金です';
  end if;
+
+ if p_pattern='price' and warning_text is null then
+   price_text := to_char(price_value,'FM9,999,990');
+   titles := array['最安値{price}円でご案内｜{store}','{price_label} {price}円から｜{store}','本日も{price}円からご案内中｜{store}'];
+   phrases := array[
+     '本日は最安値{price}円（{price_label}）からご案内しております。初めての方も、まずはお気軽にお問い合わせください。',
+     '{store}は{price_label} {price}円から。短い時間でもしっかりリフレッシュしていただけます。',
+     'お試しにもおすすめの{price_label} {price}円からご案内中です。'];
+ elsif p_pattern='discount' and warning_text is null then
+   price_text := to_char(price_value,'FM9,999,990');
+   titles := array['新規様{price}円でご案内｜{store}','初めての方へ 新規様{price}円｜{store}','新規様限定 {price_label} {price}円｜{store}'];
+   phrases := array[
+     '初めてご利用の新規様へ。本日は新規様{price}円（{price_label}）でご案内しております。',
+     '{store}が初めての方に、新規様{price}円（{price_label}）をご用意しております。お気軽にお問い合わせください。',
+     '新規様限定価格{price}円（{price_label}）でご案内中です。この機会にぜひお試しください。'];
+ elsif p_pattern in ('price','discount') then
+   titles := array['価格要確認｜{store}'];
+   phrases := array[warning_text];
+ else
+   titles := array['本日の出勤情報｜{store}','{date}（{weekday}）の出勤情報｜{store}','本日も元気に営業中｜{store}'];
+ end if;
+
+ title_text := titles[((p_day-date '2000-01-01'+rotation_offset)%cardinality(titles)+cardinality(titles))%cardinality(titles)+1];
+ lead_text := phrases[((p_day-date '2000-01-01'+rotation_offset)%cardinality(phrases)+cardinality(phrases))%cardinality(phrases)+1];
+ title_text := replace(replace(replace(replace(replace(title_text,
+   '{store}',brand_name),'{weekday}',weekday_label),'{date}',date_label),
+   '{price}',coalesce(price_text,'')),'{price_label}',coalesce(price_label,''));
+ lead_text := replace(replace(replace(replace(replace(lead_text,
+   '{store}',brand_name),'{weekday}',weekday_label),'{date}',date_label),
+   '{price}',coalesce(price_text,'')),'{price_label}',coalesce(price_label,''));
+
+ body_text := lead_text;
+ if p_pattern in ('price','discount') then
+   body_text := body_text || chr(10) || 'ルーム料金・指名料は別料金です。';
+ end if;
+ body_text := body_text || chr(10) || chr(10) || roster || chr(10) || chr(10) ||
+   'ご予約・空き状況は店舗までお問い合わせください。' || chr(10) || brand_name;
  return jsonb_build_object('title',title_text,'body',body_text,'applied_price',applied,'warning',warning_text);
 end $$;
-
 -- Serialized by the public entrypoint. An immutable date can be injected in local
 -- tests, but the client cannot supply the server clock or source snapshot.
 create or replace function posting_queue_internal.sync(p_now timestamptz,p_early boolean default false)
@@ -205,7 +283,7 @@ begin
    select * into price from public.posting_price_settings where brand=c.brand;
    snap := posting_queue_internal.snapshot(d,c.brand);
    sh := posting_queue_internal.hash(snap);
-   rendered := posting_queue_internal.render(d,c.brand,chosen_pattern,chosen_theme,snap,price);
+   rendered := posting_queue_internal.render(d,c.brand,chosen_pattern,chosen_theme,snap,price,c.channel);
    ch := posting_queue_internal.hash(jsonb_build_array(rendered->>'title',rendered->>'body'));
    if q.business_date is null then
      insert into public.posting_queue_items(business_date,brand,channel,pattern,theme,title,body,source_snapshot,source_hash,content_hash,applied_price,warning,generated_at,created_at,updated_at)
@@ -282,7 +360,7 @@ begin
        raise exception 'パターン・テーマが不正です';
      end if;
      select * into price from public.posting_price_settings where brand=b;
-     rendered := posting_queue_internal.render(d,b,chosen_pattern,chosen_theme,q.source_snapshot,price);
+     rendered := posting_queue_internal.render(d,b,chosen_pattern,chosen_theme,q.source_snapshot,price,c);
      if chosen_pattern='discount' and rendered->>'warning' is not null then
        msg := '新規様価格が未設定、または適用期間外です。';
      elsif (q.pattern,q.theme) is distinct from (chosen_pattern,chosen_theme) then

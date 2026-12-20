@@ -45,9 +45,9 @@ async function setup(t) {
 const one = async (db, sql, params=[]) => (await db.query(sql,params)).rows[0];
 const sync = (db,when,early=false) => db.query('select posting_queue_internal.sync($1,$2)',[when,early]);
 const row = (db,date=day) => one(db,"select * from posting_queue_items where business_date=$1 and brand='marron' and channel='ranking'",[date]);
-const render = async (db,pattern,brand='marron',date=day,theme='weekday') =>
+const render = async (db,pattern,brand='marron',date=day,theme='weekday',channel='ranking') =>
   (await one(db,`select posting_queue_internal.render($1,$2,$3,$4,posting_queue_internal.snapshot($1,$2),
-   (select p from posting_price_settings p where brand=$2)) as value`,[date,brand,pattern,theme])).value;
+   (select p from posting_price_settings p where brand=$2),$5) as value`,[date,brand,pattern,theme,channel])).value;
 async function role(db,user) {
   await db.exec('reset role');
   await db.query("select set_config('request.jwt.claim.sub',$1,false)",[user]);
@@ -60,28 +60,79 @@ async function action(db,action,args={}) {
 test('three patterns, brand isolation, public-only roster, overnight and no notes',async t=>{
   const db=await setup(t);
   const a=await render(db,'attendance'),p=await render(db,'price'),d=await render(db,'discount');
-  assert.match(a.title,/出勤情報/);
-  assert.match(a.body,/合成スタッフA　19:00〜翌2:00/);
+  assert.match(a.title,/出勤情報|営業中/);
+  assert.match(a.body,/・合成スタッフA 19:00〜翌2:00/);
+  assert.match(a.body,/ご予約・空き状況は店舗までお問い合わせください。\nEsthe de MarroN$/);
   assert.doesNotMatch(a.body,/内部連絡|非公開スタッフ|別店舗スタッフ/);
-  assert.match(p.title,/最安値/); assert.match(p.body,/通常60分 12,000円/);
-  assert.match(d.title,/新規様価格/); assert.match(d.body,/新規70分 11,500円/);
-  for (const v of [p,d]) assert.match(v.body,/ルーム料金・指名料は別料金です/);
+  assert.match(p.title,/12,000円/); assert.match(p.body,/通常60分/); assert.match(p.body,/12,000円/);
+  assert.match(d.title,/新規様/); assert.match(d.body,/11,500円/);
+  for (const v of [p,d]) assert.match(v.body,/ルーム料金・指名料は別料金です。/);
   const r=await render(db,'price','resort-style');
-  assert.match(r.body,/ノーマル60分 10,000円/); assert.doesNotMatch(r.body,/合成スタッフA/);
+  assert.match(r.body,/ノーマル60分/); assert.match(r.body,/10,000円/); assert.doesNotMatch(r.body,/合成スタッフA/);
   const rt=await one(db,"select posting_queue_internal.shift_time('00:00','02:00') as v");
   assert.equal(rt.v,'翌0:00〜翌2:00');
 });
 test('date-injected themes, rotation and business boundary',async t=>{
   const db=await setup(t);
-  for (const [date,expected] of [['2030-02-05','weekday'],['2030-02-09','weekend'],['2030-12-28','year_end'],['2031-01-02','new_year'],['2030-04-01','season']]) {
+  for (const [date,expected] of [['2030-02-05','weekday'],['2030-02-09','weekend'],['2030-12-19','weekday'],['2030-12-20','year_end'],['2030-12-28','year_end'],['2031-01-02','new_year'],['2030-04-01','weekday']]) {
     assert.equal((await one(db,'select posting_queue_internal.suggest_theme($1) as theme',[date])).theme,expected);
   }
   const a=await render(db,'attendance','marron','2030-02-05','weekday');
   const b=await render(db,'attendance','marron','2030-02-06','weekday');
   assert.notEqual(a.body.split('\n')[0],b.body.split('\n')[0]);
-  assert.match((await render(db,'attendance','marron',day,'rain')).body,/雨の日|お足元/);
+  assert.match((await render(db,'attendance','marron',day,'rain')).body,/雨|足元|天気/);
   assert.equal((await one(db,"select posting_queue_internal.business_day('2030-12-28 05:00+09')::text as d")).d,day);
   assert.equal((await one(db,"select posting_queue_internal.business_day('2030-12-28 05:00:01+09')::text as d")).d,'2030-12-28');
+});
+test('approved initial copy set: counts, season by month, brand/channel rotation',async t=>{
+  const db=await setup(t);
+  const lead=v=>v.body.split('\n')[0];
+  const dates=(start,n)=>Array.from({length:n},(_,i)=>{
+    const d=new Date(start+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+i);
+    return d.toISOString().slice(0,10);
+  });
+  // Attendance themes: 5 phrases each (season: 3 per season), all distinct
+  // over consecutive days, so the same store/media never repeats next day.
+  for (const theme of ['weekday','weekend','year_end','new_year','rain']) {
+    const leads=[];
+    for (const date of dates('2030-02-04',5)) leads.push(lead(await render(db,'attendance','marron',date,theme)));
+    assert.equal(new Set(leads).size,5,theme);
+    for (const text of leads) assert.doesNotMatch(text,/\{store\}|\{weekday\}|\{date\}/);
+  }
+  for (const [start,marker] of [['2030-04-01',/春|新生活|暖かく/],['2030-07-01',/暑|夏/],
+      ['2030-10-01',/秋|過ごしやすい|肌寒く/],['2030-01-15',/寒い|冬|冷えた/]]) {
+    const leads=[];
+    for (const date of dates(start,3)) leads.push(lead(await render(db,'attendance','marron',date,'season')));
+    assert.equal(new Set(leads).size,3,start);
+    for (const text of leads) assert.match(text,marker);
+  }
+  // Attendance titles rotate over the approved 3.
+  const titles=[];
+  for (const date of dates('2030-02-04',3)) titles.push((await render(db,'attendance','marron',date,'weekday')).title);
+  assert.equal(new Set(titles).size,3);
+  for (const title of titles) assert.match(title,/Esthe de MarroN/);
+  // Price / discount titles and leads rotate over the approved 3 each.
+  for (const pattern of ['price','discount']) {
+    const seenTitles=new Set(),seenLeads=new Set();
+    for (const date of dates('2030-02-04',3)) {
+      const v=await render(db,pattern,'marron',date,'weekday');
+      seenTitles.add(v.title); seenLeads.add(lead(v));
+      assert.match(v.body,/ルーム料金・指名料は別料金です。/);
+      assert.doesNotMatch(v.body,/\{price\}|\{price_label\}|\{store\}/);
+    }
+    assert.equal(seenTitles.size,3,pattern+' titles');
+    assert.equal(seenLeads.size,3,pattern+' leads');
+  }
+  // Same day, different store/media: phrases are offset, not identical.
+  const sameDay=[];
+  for (const [brand,channel] of [['marron','ranking'],['marron','estama'],['resort-style','ranking'],['resort-style','estama']]) {
+    sameDay.push(lead(await render(db,'attendance',brand,'2030-02-04','weekday',channel)));
+  }
+  assert.equal(new Set(sameDay).size,4);
+  // Resort-style discount stays unavailable while its newcomer price is unset.
+  const blocked=await render(db,'discount','resort-style');
+  assert.match(blocked.warning,/未設定/);
+  assert.doesNotMatch(blocked.body,/新規様[0-9,]+円/);
 });
 test('09:30 generation, early shift change, no-op at 18:00 and uniqueness',async t=>{
   const db=await setup(t);
