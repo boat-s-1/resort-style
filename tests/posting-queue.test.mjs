@@ -160,6 +160,42 @@ test('RLS and RPC deny non-admin and anon, admin writes only via RPC, actor/time
   await assert.rejects(db.exec('select * from posting_queue_items'),/permission denied/);
   await assert.rejects(action(db,'sync'),/permission denied/);
 });
+test('unattended pg_cron jobs: UTC schedules, idempotent registration, rollback unschedules, wrapper not client-callable',async t=>{
+  const db=await setup(t); // No pg_cron here: migration must skip registration, not fail.
+  await role(db,admin);
+  await assert.rejects(db.exec('select posting_queue_internal.run_scheduled_sync()'),/permission denied/);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(db.exec('select posting_queue_internal.run_scheduled_sync()'),/permission denied/);
+  await db.exec('reset role');
+  await db.exec('select posting_queue_internal.run_scheduled_sync()'); // Owner/cron path runs.
+  // Stub pg_cron (PGlite has no such extension) to exercise registration logic.
+  await db.exec(`
+   create schema cron;
+   create table cron.job(jobid bigint generated always as identity primary key,
+     jobname text unique, schedule text, command text, active boolean not null default true);
+   create function cron.schedule(text,text,text) returns bigint language sql as $f$
+     insert into cron.job(jobname,schedule,command) values ($1,$2,$3)
+     on conflict (jobname) do update set schedule=excluded.schedule,command=excluded.command
+     returning jobid $f$;
+   create function cron.unschedule(bigint) returns boolean language sql as $f$
+     delete from cron.job where jobid=$1 returning true $f$;
+   insert into pg_catalog.pg_extension(oid,extname,extowner,extnamespace,extrelocatable,extversion)
+     values ((select (max(oid::bigint)+1000)::oid from pg_catalog.pg_extension),'pg_cron',
+       (select oid from pg_roles where rolname=current_user),
+       (select oid from pg_namespace where nspname='pg_catalog'),false,'stub');
+  `);
+  await db.exec(migration);
+  await db.exec(migration); // Reapplying must not duplicate jobs.
+  const jobs=(await db.query('select jobname,schedule,command,active from cron.job order by jobname')).rows;
+  assert.deepEqual(jobs.map(j=>[j.jobname,j.schedule]),[
+    ['posting-queue-generate-0930-jst','30 0 * * *'],   // 09:30 JST = 00:30 UTC
+    ['posting-queue-recheck-1800-jst','0 9 * * *'],     // 18:00 JST = 09:00 UTC
+  ]);
+  for (const j of jobs) { assert.match(j.command,/run_scheduled_sync/); assert.equal(j.active,true); }
+  await db.exec(rollback);
+  assert.equal((await one(db,'select count(*)::int as n from cron.job')).n,0);
+  assert.equal((await one(db,"select to_regprocedure('posting_queue_internal.run_scheduled_sync()') as name")).name,null);
+});
 test('migration can be reapplied without resetting user settings; rollback leaves source tables intact',async t=>{
   const db=await setup(t);
   await db.exec("update posting_price_settings set lowest_price=12345 where brand='marron'");

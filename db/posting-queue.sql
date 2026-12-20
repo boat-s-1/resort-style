@@ -1,4 +1,6 @@
--- Review-only migration. No external calls, jobs or schedule/attendance triggers.
+-- Review-only migration. No external calls or schedule/attendance triggers.
+-- Unattended generation uses in-database pg_cron only (see the end of this file);
+-- no service-role key, admin JWT or media credentials are involved.
 begin;
 create schema if not exists posting_queue_internal;
 revoke all on schema posting_queue_internal from public, anon, authenticated;
@@ -217,6 +219,21 @@ begin
  end loop;
 end $$;
 
+-- Unattended entrypoint for pg_cron (09:30 / 18:00 JST). Runs inside the
+-- database as the job owner, so no service-role key or admin JWT is needed.
+-- SECURITY DEFINER (owner = the role applying this SQL, normally postgres)
+-- lets it maintain the queue tables despite RLS; EXECUTE is revoked from
+-- public/anon/authenticated below, and the internal schema itself is not
+-- usable by them, so clients cannot call it. The public RPC keeps its own
+-- admin-JWT check and is not weakened. The advisory lock matches the RPC's,
+-- so a cron run and an admin click can never interleave.
+create or replace function posting_queue_internal.run_scheduled_sync()
+returns void language plpgsql security definer set search_path='' as $$
+begin
+ perform pg_advisory_xact_lock(32791,92017);
+ perform posting_queue_internal.sync(clock_timestamp(),false);
+end $$;
+
 create or replace function public.resort_posting_queue_action(p_action text,p_data jsonb default '{}'::jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare
@@ -314,4 +331,32 @@ end $$;
 revoke all on all functions in schema posting_queue_internal from public,anon,authenticated;
 revoke all on function public.resort_posting_queue_action(text,jsonb) from public,anon,authenticated;
 grant execute on function public.resort_posting_queue_action(text,jsonb) to authenticated;
+
+-- Unattended generation via pg_cron. Schedules are UTC: 09:30 JST = 00:30 UTC,
+-- 18:00 JST = 09:00 UTC. Job names carry the JST time to avoid confusion.
+-- Registration is idempotent: any existing job with the same name is removed
+-- first, so reapplying this SQL never duplicates jobs. If the pg_cron
+-- extension is not enabled (local tests, or production before it is switched
+-- on), registration is skipped with a notice instead of failing; enable
+-- pg_cron (Supabase Dashboard > Integrations > Cron, or
+-- "create extension pg_cron with schema pg_catalog;") and reapply this SQL.
+-- Dynamic SQL keeps this block parseable where the cron schema does not exist.
+-- Even if these jobs stop, opening the admin screen still generates/reconciles
+-- drafts, so unattended failure degrades to the previous manual-open flow.
+do $$
+declare j record;
+begin
+ if not exists (select 1 from pg_catalog.pg_extension where extname='pg_cron') then
+   raise notice 'pg_cron extension is not enabled: unattended posting-queue jobs were not registered. Enable pg_cron and reapply db/posting-queue.sql.';
+   return;
+ end if;
+ for j in select * from (values
+   ('posting-queue-generate-0930-jst','30 0 * * *'),
+   ('posting-queue-recheck-1800-jst','0 9 * * *')
+ ) as v(jobname,schedule) loop
+   execute 'select cron.unschedule(jobid) from cron.job where jobname=$1' using j.jobname;
+   execute 'select cron.schedule($1,$2,$3)'
+     using j.jobname, j.schedule, 'select posting_queue_internal.run_scheduled_sync()';
+ end loop;
+end $$;
 commit;
