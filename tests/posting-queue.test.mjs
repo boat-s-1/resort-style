@@ -198,9 +198,20 @@ test('unattended pg_cron jobs: UTC schedules, idempotent registration, rollback 
 });
 test('migration can be reapplied without resetting user settings; rollback leaves source tables intact',async t=>{
   const db=await setup(t);
+  // Confirmed URLs are seeded for both brands (store is decided by login account).
+  const urls=(await db.query('select brand,channel,post_url from posting_channels order by brand,channel')).rows;
+  assert.deepEqual(urls.map(r=>[r.brand,r.channel,r.post_url]),[
+    ['marron','estama','https://estama.jp/admin/news/'],
+    ['marron','ranking','https://www.esthe-ranking.jp/shop/news/'],
+    ['resort-style','estama','https://estama.jp/admin/news/'],
+    ['resort-style','ranking','https://www.esthe-ranking.jp/shop/news/'],
+  ]);
   await db.exec("update posting_price_settings set lowest_price=12345 where brand='marron'");
+  await db.exec("update posting_channels set post_url='https://example.test/custom' where brand='marron' and channel='ranking'");
   await db.exec(migration);
   assert.equal((await one(db,"select lowest_price from posting_price_settings where brand='marron'")).lowest_price,12345);
+  // Reapplying never overwrites an admin-changed URL.
+  assert.equal((await one(db,"select post_url from posting_channels where brand='marron' and channel='ranking'")).post_url,'https://example.test/custom');
   await db.exec(rollback);
   assert.equal((await one(db,"select to_regclass('public.posting_queue_items') as name")).name,null);
   assert.equal((await one(db,'select count(*)::int as n from resort_schedules')).n,3);

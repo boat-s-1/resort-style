@@ -54,6 +54,9 @@ export default function PostingQueue({ visible, revision, userId }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [selected, setSelected] = useState('marron/ranking');
+  const [destinationConfirm, setDestinationConfirm] = useState(false);
+  const destinationTrigger = useRef(null);
+  const destinationCancel = useRef(null);
   const viewDate = useRef(null);
   const prevRevision = useRef(revision);
   const pending = useRef(Promise.resolve());
@@ -61,6 +64,18 @@ export default function PostingQueue({ visible, revision, userId }) {
   const queued = useRef(0);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (!destinationConfirm) return;
+    destinationCancel.current?.focus();
+    const onKeyDown = event => {
+      if (event.key === 'Escape') {
+        setDestinationConfirm(false);
+        destinationTrigger.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [destinationConfirm]);
 
   // Queue requests inside this tab as well as the DB-side serialization.
   // No queue failure can roll back or be reported as a failed attendance save.
@@ -131,6 +146,10 @@ export default function PostingQueue({ visible, revision, userId }) {
     setNotice('');
     request(action, { date: item.business_date, brand: item.brand, channel: item.channel, version: item.version, ...fields });
   }
+  function closeDestinationConfirm() {
+    setDestinationConfirm(false);
+    destinationTrigger.current?.focus();
+  }
   async function copy(value, label) {
     if (copyBlocked) return;
     try {
@@ -146,7 +165,7 @@ export default function PostingQueue({ visible, revision, userId }) {
       <div><h2>投稿キュー</h2><p>両店舗 × 2媒体　スタッフによる確認・手動投稿専用</p></div>
       <button type="button" onClick={()=>{setNotice('');request();}} disabled={busy}>最新に更新</button>
     </header>
-    <p className={styles.help}>09:30以降に管理画面で原稿を生成します。出勤変更後と、表示中の1分ごとに再照合します。画面を閉じている間は定時処理されません。</p>
+    <p className={styles.help}>原稿は毎日09:30に無人生成され、18:00に変更再チェックされます。出勤変更後と、表示中の1分ごとにも再照合します。</p>
     {error&&<p role="alert" className={styles.warning}>{error}</p>}
     {notice&&<p role="status" className={styles.notice}>{notice}</p>}
     {busy&&<p role="status">最新の原稿を確認中…</p>}
@@ -167,7 +186,7 @@ export default function PostingQueue({ visible, revision, userId }) {
           {channels.map(ch => {
             const row = items.find(x => keyOf(x) === keyOf(ch));
             return <button type="button" key={keyOf(ch)} aria-pressed={selected === keyOf(ch)}
-              className={styles.channel} onClick={()=>{setNotice('');setSelected(keyOf(ch));}}>
+              className={styles.channel} onClick={()=>{setNotice('');setDestinationConfirm(false);setSelected(keyOf(ch));}}>
               <strong>{brands[ch.brand]}</strong><span>{ch.display_name}</span>
               <span>{row ? patterns[row.pattern] : '原稿未生成'} · <b data-status={row?.status}>{row ? statuses[row.status] : ch.is_active ? '生成待ち' : '停止中'}</b></span>
               <small>生成：{fmt(row?.generated_at)}</small>
@@ -200,7 +219,8 @@ export default function PostingQueue({ visible, revision, userId }) {
             <button type="button" disabled={copyBlocked} onClick={()=>copy(item.body,'本文')}>本文をコピー</button>
             <div className={styles.actions}>
               {channel?.post_url&&urlAllowed(channel.post_url)&&!blocked?
-                <a href={channel.post_url} target="_blank" rel="noopener noreferrer">投稿先を開く</a>:
+                <button type="button" ref={destinationTrigger} aria-haspopup="dialog"
+                  onClick={()=>setDestinationConfirm(true)}>投稿先を開く</button>:
                 <button type="button" disabled>投稿先を開く（{channel?.post_url ? '利用不可' : 'URL未設定'}）</button>}
               <button type="button" className={styles.primary} disabled={copyBlocked||item.status==='posted'}
                 onClick={()=>change('posted')}>投稿済みにする</button>
@@ -211,9 +231,25 @@ export default function PostingQueue({ visible, revision, userId }) {
           </>}
         </article>
       </div>
+      {destinationConfirm&&channel?.post_url&&urlAllowed(channel.post_url)&&!blocked&&
+        <div className={styles.confirmOverlay} onMouseDown={event=>{ if (event.target === event.currentTarget) closeDestinationConfirm(); }}>
+          <div className={styles.confirmDialog} role="alertdialog" aria-modal="true"
+            aria-labelledby="posting-destination-confirm-title" aria-describedby="posting-destination-confirm-body">
+            <h3 id="posting-destination-confirm-title">投稿先の店舗を確認してください</h3>
+            <p id="posting-destination-confirm-body">
+              {channel.display_name}側で <strong>{brands[channel.brand]}</strong> のアカウントにログインしているか確認してください。
+              投稿先URLでは店舗が特定できないため、違う店舗にログインしていると、その店舗へ投稿されてしまいます。
+            </p>
+            <div className={styles.confirmActions}>
+              <button type="button" ref={destinationCancel} onClick={closeDestinationConfirm}>キャンセル</button>
+              <a href={channel.post_url} target="_blank" rel="noopener noreferrer"
+                onClick={()=>setDestinationConfirm(false)}>確認しました。投稿先を開く</a>
+            </div>
+          </div>
+        </div>}
       {current&&<details className={styles.settings}>
         <summary>投稿先URL・投稿用価格の設定</summary>
-        <p>公開済みの投稿管理ページのHTTPS URLのみを指定してください。ID・パスワード・トークン・URLのクエリやフラグメントは登録しないでください。</p>
+        <p>公開済みの投稿管理ページのHTTPS URLのみを指定してください。ID・パスワード・トークン・URLのクエリやフラグメントは登録しないでください。両媒体ともURLでは店舗が特定できず、ログインアカウントで店舗が決まるため、投稿先を開く前に店舗確認の警告を表示します。</p>
         <div className={styles.settingsGrid}>
           {channels.map(ch=><form className={styles.settingsForm} key={keyOf(ch)+':'+(ch.post_url||'')} onSubmit={e=>{
             e.preventDefault();

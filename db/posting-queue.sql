@@ -63,9 +63,15 @@ begin
   end loop;
 end $$;
 
-insert into public.posting_channels(brand,channel,display_name) values
- ('marron','ranking','エステランキング'),('marron','estama','エスタマ'),
- ('resort-style','ranking','エステランキング'),('resort-style','estama','エスタマ')
+-- Confirmed posting URLs (2026-12-20). Both media use the same URL for both
+-- brands; the store is determined by the logged-in media account, so the UI
+-- shows a store-confirmation warning before opening the destination.
+-- on conflict do nothing: reapplying never overwrites an admin-changed URL.
+insert into public.posting_channels(brand,channel,display_name,post_url) values
+ ('marron','ranking','エステランキング','https://www.esthe-ranking.jp/shop/news/'),
+ ('marron','estama','エスタマ','https://estama.jp/admin/news/'),
+ ('resort-style','ranking','エステランキング','https://www.esthe-ranking.jp/shop/news/'),
+ ('resort-style','estama','エスタマ','https://estama.jp/admin/news/')
 on conflict (brand,channel) do nothing;
 -- The supplied posting prices only. They do not change any booking/accounting prices.
 -- NULL validity denotes an open-ended bound; administrators can set both dates.
