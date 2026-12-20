@@ -14,13 +14,18 @@ function mount(brand){
 function all(tree,predicate){if(!tree||typeof tree!=='object')return [];if(Array.isArray(tree))return tree.flatMap(n=>all(n,predicate));return [...(predicate(tree)?[tree]:[]),...all(tree.props?.children,predicate)]}
 const text=n=>typeof n==='string'?n:Array.isArray(n)?n.map(text).join(''):n&&typeof n==='object'?text(n.props?.children):'';
 const flush=()=>new Promise(r=>setImmediate(r));
-for(const brand of ['marron','resort-style'])test(`${brand}: customer flags and bookings are scoped`,async()=>{
- const m=mount(brand);await flush();let tree=m.render();const buttons=all(tree,n=>n.type==='button');buttons.find(n=>text(n)==='顧客管理').props.onClick();tree=m.render();const shown=text(tree);assert.ok(shown.includes('Both'));assert.ok(shown.includes(brand==='marron'?'MarroN only':'Resort only'));assert.ok(!shown.includes(brand==='marron'?'Resort only':'MarroN only'));
+for(const brand of ['marron','resort-style'])test(`${brand}: customers are shared across brands and filterable by visit history`,async()=>{
+ const m=mount(brand);await flush();let tree=m.render();const buttons=all(tree,n=>n.type==='button');buttons.find(n=>text(n)==='顧客管理').props.onClick();tree=m.render();let shown=text(tree);for(const name of ['Both','MarroN only','Resort only'])assert.ok(shown.includes(name),`${name} should be listed for ${brand}`);
+ const filter=()=>all(all(m.render(),n=>n.type==='label'&&Array.isArray(n.props.children)&&n.props.children[0]==='利用履歴')[0],n=>n.type==='select')[0];
+ filter().props.onChange({target:{value:'marron'}});shown=text(m.render());assert.ok(shown.includes('MarroN only'));assert.ok(!shown.includes('Resort only'));assert.ok(!shown.includes('Both'));
+ filter().props.onChange({target:{value:'resort'}});shown=text(m.render());assert.ok(shown.includes('Resort only'));assert.ok(!shown.includes('MarroN only'));assert.ok(!shown.includes('Both'));
+ filter().props.onChange({target:{value:'none'}});shown=text(m.render());assert.ok(shown.includes('Both'));assert.ok(!shown.includes('MarroN only'));assert.ok(!shown.includes('Resort only'));
+ filter().props.onChange({target:{value:'all'}});tree=m.render();
  for(const [label,value]of [['名前','Test'],['電話番号','09900000003']]){const node=all(m.render(),n=>n.type==='label'&&Array.isArray(n.props.children)&&n.props.children[0]===label)[0];all(node,n=>n.type==='input')[0].props.onChange({target:{value}});}
  await all(m.render(),n=>n.type==='form')[0].props.onSubmit({preventDefault(){}});assert.equal(m.writes[0].payload.uses_marron,brand==='marron');assert.equal(m.writes[0].payload.uses_resort_style,brand==='resort-style');
  const checks=all(tree,n=>n.type==='input'&&n.props.type==='checkbox');assert.equal(checks[1].props.checked,brand==='marron');assert.equal(checks[2].props.checked,brand==='resort-style');
  checks[brand==='marron'?2:1].props.onChange({target:{checked:true}});tree=m.render();assert.equal(all(tree,n=>n.type==='input'&&n.props.type==='checkbox').filter(n=>n.props.checked).length,2);
- all(tree,n=>n.type==='button').find(n=>text(n)==='予約・会計').props.onClick();tree=m.render();const options=all(tree,n=>n.type==='option');assert.ok(options.some(n=>text(n).includes('Both')));assert.ok(!options.some(n=>text(n).includes(brand==='marron'?'Resort only':'MarroN only')));
+ all(tree,n=>n.type==='button').find(n=>text(n)==='予約・会計').props.onClick();tree=m.render();const options=all(tree,n=>n.type==='option');for(const name of ['Both','MarroN only','Resort only'])assert.ok(options.some(n=>text(n).includes(name)),`${name} should be a booking customer option for ${brand}`);
 });
 
 test('MarroN field order and saved automatic totals match the requested form',async()=>{
@@ -45,13 +50,19 @@ test('customer registration requires name/phone but permits empty LINE name',asy
  const payload=m.writes.find(w=>w.table==='resort_customers').payload;assert.equal(payload.line_name,null);assert.equal(payload.name,'Test customer');assert.equal(payload.uses_marron,true);
 });
 
-test('booking customer search keeps current selection and excludes other brand customers',async()=>{
+test('booking customer search keeps current selection, includes other brand customers, and saving adds the brand flag',async()=>{
  const m=mount('marron');await flush();all(m.render(),n=>n.type==='button').find(n=>text(n)==='予約・会計').props.onClick();
  const label=all(m.render(),n=>n.type==='label'&&Array.isArray(n.props.children)&&n.props.children[0]==='顧客')[0];all(label,n=>n.type==='select')[0].props.onChange({target:{value:'a'}});
  const search=()=>all(m.render(),n=>n.type==='input'&&n.props.type==='search')[0];search().props.onChange({target:{value:'Both'}});
- let options=all(m.render(),n=>n.type==='option');assert.ok(options.some(n=>text(n).includes('Both')));assert.ok(options.some(n=>n.props.value==='a'));assert.ok(!options.some(n=>n.props.value==='b'));
- search().props.onChange({target:{value:'Resort only'}});assert.ok(text(m.render()).includes('一致する顧客がいません'));assert.ok(all(m.render(),n=>n.type==='option').some(n=>n.props.value==='a'));
+ let options=all(m.render(),n=>n.type==='option');assert.ok(options.some(n=>text(n).includes('Both')));assert.ok(options.some(n=>n.props.value==='a'));
+ search().props.onChange({target:{value:'Resort only'}});options=all(m.render(),n=>n.type==='option');assert.ok(options.some(n=>n.props.value==='b'),'other brand customer should be searchable');assert.ok(options.some(n=>n.props.value==='a'),'current selection should stay listed');
+ search().props.onChange({target:{value:'No such customer'}});assert.ok(text(m.render()).includes('一致する顧客がいません'));assert.ok(all(m.render(),n=>n.type==='option').some(n=>n.props.value==='a'));
  all(m.render(),n=>n.type==='button'&&n.props.children==='検索をクリア')[0].props.onClick();assert.equal(search().props.value,'');
+ const field=label=>all(all(m.render(),n=>n.type==='label'&&Array.isArray(n.props.children)&&n.props.children[0]===label)[0],n=>n.type==='select'||n.type==='input')[0];
+ field('顧客').props.onChange({target:{value:'b'}});field('店舗').props.onChange({target:{value:'4'}});field('女の子').props.onChange({target:{value:'cast'}});field('開始時間').props.onChange({target:{value:'10:00'}});field('コース名').props.onChange({target:{value:'新規90分コース'}});
+ await all(m.render(),n=>n.type==='form')[0].props.onSubmit({preventDefault(){}});
+ assert.ok(m.writes.some(w=>w.table==='resort_bookings'&&w.payload.customer_id==='b'));
+ assert.ok(m.writes.some(w=>w.table==='resort_customers'&&w.payload.uses_marron===true),'saving a MarroN booking should auto-add uses_marron');
 });
 
 test('Resort courses set the requested time and price independently of MarroN',async()=>{
