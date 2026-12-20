@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "feat/posting-queue-on-current-main": false
+    }
+  }
+}

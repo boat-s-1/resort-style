@@ -5,12 +5,17 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test:posting": "node --require ./tests/support/no-network.cjs --test tests/posting-queue.test.mjs",
+    "test": "node --require ./tests/support/no-network.cjs --test tests/*.cjs tests/*.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",
     "next": "15.4.11",
     "react": "19.0.2",
     "react-dom": "19.0.2"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14"
   }
 }
